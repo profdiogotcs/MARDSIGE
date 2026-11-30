@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><base target="_top"><meta charset="utf-8">
+<style>
+:root{font-family:Arial,sans-serif;color:#213749;background:#f1f6fb;line-height:1.5}
+*{box-sizing:border-box}body{margin:0}main{max-width:1100px;margin:auto;padding:24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:24px}
+.brand{font-size:22px;font-weight:bold;letter-spacing:.06em;color:#245c8d}
+.muted{color:#536b7d;font-size:14px}.panel{background:white;border:1px solid #d8e4ef;border-radius:16px;padding:24px;box-shadow:0 4px 20px #294e7210}
+.narrow{max-width:440px;margin:40px auto}h1{font-size:24px;margin:0 0 8px}h2{font-size:19px;margin:0 0 12px}
+label{display:block;font-size:14px;font-weight:bold;margin:15px 0 5px}input,select,button{font:inherit}
+input,select{width:100%;padding:11px;border:1px solid #b4c9dc;border-radius:8px;color:#213749;background:white}
+button{border:0;border-radius:8px;background:#245c8d;color:white;padding:11px 17px;cursor:pointer;font-weight:bold}
+button:disabled{opacity:.6;cursor:wait}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #75b3e2}
+form button{width:100%;margin-top:22px}.secondary{background:#e5eff8;color:#245c8d}
+[hidden]{display:none!important}.message{margin-top:15px;color:#9b392c;min-height:24px}
+.stats,.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:20px 0}
+.stat{background:#eaf3fb;border-radius:10px;padding:14px}.stat strong{display:block;font-size:28px;color:#245c8d}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:11px;text-align:left;border-bottom:1px solid #e2eaf1;white-space:normal}
+th{background:#edf4fa;color:#34546d}.regular{color:#18633a;font-weight:bold}.pendente{color:#a04b17;font-weight:bold}
+@media(max-width:550px){main{padding:14px}.panel{padding:16px}.narrow{margin:20px auto}th,td{min-width:105px}}
+</style></head>
+<body><main>
+<header><div><div class="brand">MARDSIGE</div><div class="muted">Monitoramento de registros docentes · ETI Padre Josimo</div></div>
+<button id="exit" class="secondary" hidden>Sair</button></header>
+<section id="signin" class="panel narrow"><h1>Acesso individual</h1><p class="muted">Consulte seus registros pedagógicos.</p>
+<form id="loginForm"><label for="username">Nome de usuário</label><input id="username" autocomplete="username" maxlength="160" required>
+<label for="password">Senha</label><input id="password" type="password" autocomplete="current-password" maxlength="256" required>
+<label for="activation">Código de ativação (se recebido)</label><input id="activation" type="password" autocomplete="off" maxlength="128">
+<button type="submit">Entrar</button></form></section>
+<section id="change" class="panel narrow" hidden><h1>Crie sua senha</h1><p class="muted">A senha provisória precisa ser substituída antes da consulta.</p>
+<form id="changeForm"><label for="newPassword">Nova senha (mínimo de 12 caracteres)</label><input id="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+<label for="confirmPassword">Confirme a nova senha</label><input id="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><button>Salvar e entrar novamente</button></form></section>
+<section id="dashboard" class="panel" hidden><h1 id="greeting"></h1><div class="muted" id="role"></div>
+<div class="filters"><div><label for="period">Período</label><select id="period"></select></div><div><label for="teacher">Docente</label><select id="teacher"></select></div><div><label for="status">Situação</label><select id="status"></select></div></div>
+<div class="stats"><div class="stat">Registros<strong id="total">0</strong></div><div class="stat">Regulares<strong id="regular">0</strong></div><div class="stat">Pendentes<strong id="pending">0</strong></div><div class="stat">Outras situações<strong id="other">0</strong></div></div>
+<h2>Detalhamento</h2><div class="scroll"><table><thead><tr><th>Docente</th><th>Período</th><th>Turma</th><th>Componente</th><th>Registro</th><th>Situação</th><th>Atualização</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty" class="muted" hidden>Nenhum registro encontrado.</p>
+<button id="refresh" class="secondary" style="margin-top:16px">Atualizar dados</button></section>
+<p id="message" class="message" role="status" aria-live="polite"></p>
+</main><script>
+'use strict';
+const $=id=>document.getElementById(id);
+let token=null,data=[],role='',busy=false,expiry=null,generation=0;
+const msg=s=>{$('message').textContent=s||''};
+function screen(id){['signin','change','dashboard'].forEach(x=>$(x).hidden=x!==id);$('exit').hidden=id==='signin'}
+function reset(message){generation++;token=null;data=[];role='';clearTimeout(expiry);$('rows').replaceChildren();$('greeting').textContent='';$('role').textContent='';['period','teacher','status'].forEach(x=>$(x).replaceChildren());['total','regular','pending','other'].forEach(x=>$(x).textContent='0');$('loginForm').reset();$('changeForm').reset();screen('signin');msg(message)}
+function setBusy(v){busy=v;document.querySelectorAll('button:not(#exit)').forEach(b=>b.disabled=v)}
+function call(name,...args){return new Promise((resolve,reject)=>{google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[name](...args)})}
+function startSession(r){token=r.token;clearTimeout(expiry);expiry=setTimeout(()=>reset('Sessão encerrada. Entre novamente.'),30*60*1000)}
+$('loginForm').addEventListener('submit',async e=>{
+ e.preventDefault();if(busy)return;setBusy(true);msg('');const g=generation;
+ try{const promise=call('login',$('username').value,$('password').value,$('activation').value);$('password').value='';$('activation').value='';const r=await promise;
+ if(g!==generation)return;if(!r.ok){msg('Credenciais inválidas, acesso bloqueado ou senha provisória expirada.');return}
+ startSession(r);if(r.mustChange)screen('change');else await load(g)}
+ catch(err){if(g===generation)reset('Não foi possível acessar. Tente novamente ou procure a administração.')}
+ finally{setBusy(false)}
+});
+$('changeForm').addEventListener('submit',async e=>{
+ e.preventDefault();if(busy)return;if($('newPassword').value!==$('confirmPassword').value){msg('As senhas não coincidem.');return}
+ setBusy(true);const g=generation;try{const r=await call('changePassword',token,$('newPassword').value);if(g!==generation)return;
+ if(r.ok)reset('Senha alterada. Entre novamente.');else msg(r.message)}
+ catch(err){if(g===generation)reset('Sessão inválida ou alteração indisponível.')}finally{$('changeForm').reset();setBusy(false)}
+});
+$('exit').addEventListener('click',()=>{const old=token;reset('Sessão encerrada.');if(old)call('logout',old).catch(()=>msg('Sessão local encerrada; não foi possível confirmar a revogação no servidor.'))});
+function options(id,values){const el=$(id),old=el.value;el.replaceChildren(new Option('Todos',''));[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR')).forEach(v=>el.add(new Option(v,v)));if([...el.options].some(o=>o.value===old))el.value=old}
+async function load(g){const r=await call('getDashboard',token);if(g!==generation)return;
+ data=r.rows;role=r.role;$('greeting').textContent=r.name;$('role').textContent=role==='SUPERVISAO'?'Visão da supervisão':'Meus registros';
+ options('period',data.map(r=>r.period));options('teacher',data.map(r=>r.teacher));options('status',data.map(r=>r.status));
+ $('teacher').parentElement.hidden=role!=='SUPERVISAO';screen('dashboard');render()}
+function render(){const filtered=data.filter(r=>(!$('period').value||r.period===$('period').value)&&(!$('teacher').value||r.teacher===$('teacher').value)&&(!$('status').value||r.status===$('status').value));
+ let reg=0,pend=0;const fragment=document.createDocumentFragment();filtered.forEach(r=>{const status=r.status.trim().toUpperCase();if(status==='REGULAR')reg++;if(status==='PENDENTE')pend++;
+ const tr=document.createElement('tr');[r.teacher,r.period,r.classroom,r.subject,r.type,r.status,r.updated].forEach((v,i)=>{const td=document.createElement('td');td.textContent=v;if(i===5&&status==='REGULAR')td.className='regular';if(i===5&&status==='PENDENTE')td.className='pendente';tr.append(td)});fragment.append(tr)});
+ $('rows').replaceChildren(fragment);$('total').textContent=filtered.length;$('regular').textContent=reg;$('pending').textContent=pend;$('other').textContent=filtered.length-reg-pend;$('empty').hidden=filtered.length!==0}
+ ['period','teacher','status'].forEach(id=>$(id).addEventListener('change',render));
+ $('refresh').addEventListener('click',async()=>{if(busy)return;setBusy(true);msg('');const g=generation;try{await load(g)}catch(err){if(g===generation)reset('Sessão inválida ou consulta indisponível.')}finally{setBusy(false)}});
+</script></body></html>
