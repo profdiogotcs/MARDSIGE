@@ -19,7 +19,7 @@ No computador, instale Node.js LTS e execute:
 
     git clone https://github.com/profdiogotcs/MARDSIGE.git
     cd MARDSIGE
-    git switch feat/portal-docente-mvp
+    git switch main
     npm install
     npm test
     npm run build
