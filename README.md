@@ -1,6 +1,6 @@
 # MARDSIGE
 
-Monitoramento e acompanhamento dos registros docentes no SIGE — protótipo de aplicação web em Google Apps Script para a ETI Padre Josimo Morais Tavares.
+Monitoramento e acompanhamento dos registros docentes no SIGE — protótipo de aplicação web em Google Apps Script para instituições escolares.
 
 ## Estado
 
@@ -67,3 +67,7 @@ Exemplo fictício. A aplicação aceita outros rótulos de situação e os conta
 Mapear a planilha original, definir indicadores e periodicidade, implementar importação segura e cadastro em lote, revisar permissão de supervisores por segmento (nesta versão, todos os registros), acrescentar auditoria e executar homologação real no Apps Script.
 
 Referências: [Apps Script Web Apps](https://developers.google.com/apps-script/guides/web), [funções privadas no HTML Service](https://developers.google.com/apps-script/guides/html/communication#private_functions), [OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [bcryptjs](https://www.npmjs.com/package/bcryptjs).
+
+## Evolução proposta
+
+Consulte [a especificação do monitoramento](docs/MONITORAMENTO.md). A edição por supervisores e a migração ainda não foram implementadas.
