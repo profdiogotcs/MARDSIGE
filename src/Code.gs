@@ -1,146 +1,37 @@
-const CFG = Object.freeze({
-  users: 'USUARIOS_MARD', records: 'REGISTROS_MARD',
-  userHeaders: ['id','nome','login','perfil','ativo','senha_hash','ativacao_hash','trocar_senha','versao','falhas','bloqueado_ate','provisoria_ate'],
-  recordHeaders: ['id_docente','periodo','turma','componente','tipo_registro','situacao','atualizado_em'],
-  sessionSeconds: 1800, bcryptCost: 12, maxFailures: 5, blockMs: 15*60*1000
-});
-
-function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index').setTitle('MARDSIGE')
-    .addMetaTag('viewport','width=device-width, initial-scale=1');
-}
-function props_() { return PropertiesService.getScriptProperties(); }
-function secret_() {
-  const s = props_().getProperty('MARD_SECRET');
-  if (!s || !/^[a-f0-9]{64}$/i.test(s)) throw new Error('Configuração pendente.');
-  return s;
-}
-function mac_(purpose, value) {
-  return Utilities.computeHmacSha256Signature(purpose + ':' + value, secret_(), Utilities.Charset.UTF_8);
-}
-function encode_(bytes) { return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/,''); }
-function random_(purpose) {
-  return encode_(mac_('random:'+purpose, Utilities.getUuid()+':'+Utilities.getUuid()+':'+Date.now()));
-}
-function prehash_(password) { return encode_(mac_('password',password)); }
-function hashPassword_(password) {
-  const saltBytes = mac_('salt',random_('salt')).map(x=>x&255);
-  const salt = '$2b$'+String(CFG.bcryptCost).padStart(2,'0')+'$'+Bcrypt.encodeBase64(saltBytes,16);
-  return Bcrypt.hashSync(prehash_(password),salt);
-}
-function verifyPassword_(password, hash) { return Bcrypt.compareSync(prehash_(password),hash); }
-function activationHash_(code) { return encode_(mac_('activation',code)); }
-function same_(a,b) {
-  if (typeof a!=='string'||typeof b!=='string'||a.length!==b.length) return false;
-  let diff=0; for(let i=0;i<a.length;i++) diff |= a.charCodeAt(i)^b.charCodeAt(i);
-  return diff===0;
-}
-function normalizeLogin_(value) {
-  return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()
-    .replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');
-}
-function spreadsheet_() {
-  const id=props_().getProperty('MARD_SHEET_ID');
-  if(!id) throw new Error('Configuração pendente.');
-  return SpreadsheetApp.openById(id);
-}
-function table_(name, headers) {
-  const sh=spreadsheet_().getSheetByName(name);
-  if(!sh || sh.getLastColumn()!==headers.length) throw new Error('Estrutura inválida.');
-  const actual=sh.getRange(1,1,1,headers.length).getDisplayValues()[0];
-  if(actual.some((v,i)=>v!==headers[i])) throw new Error('Cabeçalhos inválidos.');
-  const last=sh.getLastRow();
-  return {sh, rows:last>1?sh.getRange(2,1,last-1,headers.length).getDisplayValues():[]};
-}
-function users_() {
-  const t=table_(CFG.users,CFG.userHeaders);
-  const ids=new Set(),logins=new Set();
-  const users=t.rows.map((v,i)=>({row:i+2,id:v[0],name:v[1],login:v[2],role:v[3],active:v[4]==='SIM',
-    hash:v[5],activation:v[6],mustChange:v[7]==='SIM',version:v[8],failures:Number(v[9])||0,
-    blockedUntil:Number(v[10])||0,tempUntil:Number(v[11])||0})).filter(u=>u.id||u.login);
-  users.forEach(u=>{
-    if(!u.id||!u.login||!u.version||!['DOCENTE','SUPERVISAO'].includes(u.role)||ids.has(u.id)||logins.has(u.login))
-      throw new Error('Cadastro inválido.');
-    ids.add(u.id);logins.add(u.login);
-  });
-  return {sh:t.sh, users};
-}
-function locked_(fn) {
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(10000)) throw new Error('Sistema ocupado. Tente novamente.');
-  try{return fn();}finally{try{SpreadsheetApp.flush();}finally{lock.releaseLock();}}
-}
-function validToken_(token) { return typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token); }
-function sessionKey_(token) { return 's:'+encode_(mac_('session',token)); }
-function newSession_(u) {
-  const token=random_('session');
-  CacheService.getScriptCache().put(sessionKey_(token),JSON.stringify({id:u.id,version:u.version,
-    expires:Date.now()+CFG.sessionSeconds*1000}),CFG.sessionSeconds);
-  return {token,name:u.name,role:u.role,mustChange:u.mustChange};
-}
-function requireSession_(token,allowChange) {
-  if(!validToken_(token)) throw new Error('Sessão inválida.');
-  const raw=CacheService.getScriptCache().get(sessionKey_(token));
-  if(!raw) throw new Error('Sessão expirada.');
-  const s=JSON.parse(raw);
-  const t=users_();
-  const u=t.users.find(x=>x.id===s.id);
-  if(!u||!u.active||u.version!==s.version||s.expires<=Date.now()) throw new Error('Sessão inválida.');
-  if(u.mustChange && (!allowChange||u.tempUntil<=Date.now())) throw new Error('Alteração de senha necessária.');
-  return {u,t};
-}
-function throttle_() {
-  const p=props_(), now=Math.floor(Date.now()/60000);
-  const state=JSON.parse(p.getProperty('MARD_RATE')||'{}');
-  const count=state.minute===now?Number(state.count)||0:0;
-  if(count>=40) throw new Error('Muitas tentativas. Aguarde um minuto.');
-  p.setProperty('MARD_RATE',JSON.stringify({minute:now,count:count+1}));
-}
-function login(username,password,activationCode) {
-  if(typeof username!=='string'||username.length>160||typeof password!=='string'||!password.length||password.length>256||
-     (activationCode!==undefined&&(typeof activationCode!=='string'||activationCode.length>128)))
-    return {ok:false};
-  return locked_(()=>{
-    throttle_();
-    const t=users_(), u=t.users.find(x=>x.login===normalizeLogin_(username));
-    const now=Date.now();
-    if(!u||!u.active||u.blockedUntil>now||(u.mustChange&&u.tempUntil<=now)) return {ok:false};
-    const passOk=verifyPassword_(password,u.hash);
-    const activationOk=!u.activation||same_(u.activation,activationHash_(activationCode||''));
-    if(!passOk||!activationOk) {
-      const failures=(u.blockedUntil&&u.blockedUntil<=now?0:u.failures)+1;
-      t.sh.getRange(u.row,10,1,2).setValues([[String(failures),String(failures>=CFG.maxFailures?now+CFG.blockMs:0)]]);
-      return {ok:false};
-    }
-    t.sh.getRange(u.row,10,1,2).setValues([['0','0']]);
-    return Object.assign({ok:true},newSession_(u));
-  });
-}
-function changePassword(token,newPassword) {
-  if(typeof newPassword!=='string'||newPassword.length<12||newPassword.length>128||
-     /^\d+$/.test(newPassword)||/^\s+$/.test(newPassword))
-    return {ok:false,message:'Use pelo menos 12 caracteres e não apenas números.'};
-  return locked_(()=>{
-    const {u,t}=requireSession_(token,true);
-    if(!u.mustChange) return {ok:false,message:'Solicite a redefinição à administração.'};
-    if(verifyPassword_(newPassword,u.hash)) return {ok:false,message:'Escolha uma senha diferente da provisória.'};
-    const version=Utilities.getUuid();
-    t.sh.getRange(u.row,6,1,7).setValues([[hashPassword_(newPassword),'','NAO',version,'0','0','0']]);
-    CacheService.getScriptCache().remove(sessionKey_(token));
-    return {ok:true};
-  });
-}
-function logout(token) {
-  if(validToken_(token)) CacheService.getScriptCache().remove(sessionKey_(token));
-  return {ok:true};
-}
-function selectRecords_(rows, users, viewer) {
-  const names=new Map(users.filter(u=>u.id).map(u=>[u.id,u.name]));
-  return rows.filter(r=>r[0]&&names.has(r[0])&&(viewer.role==='SUPERVISAO'||r[0]===viewer.id))
-    .map(r=>({teacher:names.get(r[0]),period:r[1],classroom:r[2],subject:r[3],type:r[4],status:r[5],updated:r[6]}));
-}
-function getDashboard(token) {
-  const {u,t}=requireSession_(token,false);
-  const rows=selectRecords_(table_(CFG.records,CFG.recordHeaders).rows,t.users,u);
-  return {name:u.name,role:u.role,rows};
-}
+const C = {
+ U:['id','nome','login','perfil','ativo','senha_hash','ativacao_hash','trocar_senha','versao','falhas','bloqueado_ate','provisoria_ate'],
+ R:['id','docente_id','supervisor_id','ano','semestre','componente','turmas','periodo','situacao','orientacao','original','origem','atualizado_em','atualizado_por','versao','solicitado_em'],
+ V:['id','candidatos','docente_id','supervisor_id','ano','semestre','componente','turmas','periodo','situacao','original','observacao','origem','revisar','decisao','nomes_candidatos','supervisor_nome'],
+ H:['id_evento','registro_id','data_hora','ator_id','anterior','novo','orientacao','versao','estado'],
+ S:['REGULAR','PENDENTE','AJUSTE','NAO_VERIFICADO','NAO_APLICAVEL','A_VENCER'],
+ ttl:1800
+};
+function prop_(){return PropertiesService.getScriptProperties()}
+function db_(){const id=prop_().getProperty('MARD_SHEET_ID');if(!id)throw Error('Base não configurada.');return SpreadsheetApp.openById(id)}
+function secret_(){const s=prop_().getProperty('MARD_SECRET');if(!s||!/^\w{64}$/.test(s))throw Error('Configuração inválida.');return s}
+function mac_(p,v){return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(p+':'+v,secret_(),Utilities.Charset.UTF_8)).replace(/=+$/,'')}
+function random_(p){return mac_('random:'+p,Utilities.getUuid()+':'+Utilities.getUuid()+':'+Date.now())}
+function norm_(v){return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'')}
+function eq_(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
+function lock_(fn){const l=LockService.getScriptLock();if(!l.tryLock(10000))throw Error('Sistema ocupado.');try{return fn()}finally{try{SpreadsheetApp.flush()}finally{l.releaseLock()}}}
+function sheet_(n,h){const s=db_().getSheetByName(n);if(!s||s.getLastColumn()!==h.length||s.getRange(1,1,1,h.length).getDisplayValues()[0].some((v,i)=>v!==h[i]))throw Error('Estrutura inválida: '+n);return s}
+function table_(n,h){const s=sheet_(n,h);return {s,rows:s.getLastRow()>1?s.getRange(2,1,s.getLastRow()-1,h.length).getDisplayValues():[]}}
+function textCell_(v){v=String(v??'');return /^[=+\-@]/.test(v)?"'"+v:v}
+function append_(s,rows){if(!rows.length)return;const n=s.getLastRow()+1;if(n+rows.length-1>s.getMaxRows())s.insertRowsAfter(s.getMaxRows(),n+rows.length-1-s.getMaxRows());s.getRange(n,1,rows.length,rows[0].length).setNumberFormat('@').setValues(rows.map(r=>r.map(textCell_)))}
+function users_(){const t=table_('USUARIOS_MARD',C.U);const ids=new Set(),ls=new Set();const users=t.rows.map((r,i)=>({r,row:i+2,id:r[0],name:r[1],login:r[2],role:r[3],active:r[4]==='SIM',hash:r[5],activation:r[6],change:r[7]==='SIM',version:r[8],fail:Number(r[9])||0,block:Number(r[10])||0,expires:Number(r[11])||0})).filter(u=>u.id||u.login);users.forEach(u=>{if(!u.id||!u.login||!u.version||ids.has(u.id)||ls.has(u.login)||!['DOCENTE','SUPERVISAO','ADMIN'].includes(u.role))throw Error('Cadastro inválido.');ids.add(u.id);ls.add(u.login)});return {s:t.s,users}}
+function cache_(){return CacheService.getScriptCache()}
+function tokenKey_(t){return 's:'+mac_('session',t)}
+function tokenValid_(t){return typeof t==='string'&&/^[A-Za-z0-9_-]{43}$/.test(t)}
+function session_(t,change){if(!tokenValid_(t))throw Error('Sessão inválida.');const r=cache_().get(tokenKey_(t));if(!r)throw Error('Sessão expirada.');const s=JSON.parse(r),u=users_().users.find(x=>x.id===s.id);if(!u||!u.active||u.version!==s.v||Date.now()>=s.end)throw Error('Sessão inválida.');if(u.change&&(!change||u.expires<=Date.now()))throw Error('Troca de senha necessária.');return u}
+function verify_(p,h){return Bcrypt.compareSync(mac_('password',p),h)}
+function hash_(p){const bytes=Utilities.base64DecodeWebSafe(random_('salt')+'=').map(x=>x&255);return Bcrypt.hashSync(mac_('password',p),'$2b$12$'+Bcrypt.encodeBase64(bytes,16))}
+function login(username,password,activation){if(typeof username!=='string'||username.length>160||typeof password!=='string'||!password||password.length>256||typeof activation!=='string'||activation.length>128)return {ok:false};return lock_(()=>{const now=Date.now(),minute=Math.floor(now/60000),p=prop_(),rt=JSON.parse(p.getProperty('RATE')||'{}');let n=rt.m===minute?rt.n:0;if(n>=40)throw Error('Limite temporário de acesso.');p.setProperty('RATE',JSON.stringify({m:minute,n:n+1}));const t=users_(),u=t.users.find(x=>x.login===norm_(username));if(!u||!u.active||u.block>now||(u.change&&u.expires<=now))return {ok:false};if(!verify_(password,u.hash)||(u.activation&&!eq_(u.activation,mac_('activation',activation)))){const f=(u.block&&u.block<=now?0:u.fail)+1;t.s.getRange(u.row,10,1,2).setValues([[String(f),String(f>=5?now+900000:0)]]);return {ok:false}}t.s.getRange(u.row,10,1,2).setValues([['0','0']]);const token=random_('session');cache_().put(tokenKey_(token),JSON.stringify({id:u.id,v:u.version,end:now+C.ttl*1000}),C.ttl);return {ok:true,token,name:u.name,role:u.role,change:u.change}})}
+function changePassword(token,newPassword){if(typeof newPassword!=='string'||newPassword.length<12||newPassword.length>128||/^\d+$/.test(newPassword)||/^\s+$/.test(newPassword))throw Error('Use 12 caracteres ou mais, não apenas números.');return lock_(()=>{const u=session_(token,true);if(!u.change)throw Error('Solicite redefinição à administração.');if(verify_(newPassword,u.hash))throw Error('Use uma senha diferente da provisória.');const s=sheet_('USUARIOS_MARD',C.U);s.getRange(u.row,6,1,7).setValues([[hash_(newPassword),'','NAO',Utilities.getUuid(),'0','0','0']]);cache_().remove(tokenKey_(token));return true})}
+function logout(t){if(tokenValid_(t))cache_().remove(tokenKey_(t));return true}
+function canRead_(u,r){return u.role==='ADMIN'||r[1]===u.id||(u.role==='SUPERVISAO'&&r[2]===u.id)}
+function canEdit_(u,r){return u.role==='ADMIN'||(u.role==='SUPERVISAO'&&r[2]===u.id)}
+function dashboard(t){const u=session_(t,false),names=new Map(users_().users.map(x=>[x.id,x.name]));const rows=table_('MONITORAMENTO',C.R).rows.filter(r=>canRead_(u,r)).map(r=>({id:r[0],teacher:names.get(r[1])||'Docente',teacherId:r[1],own:r[1]===u.id,year:r[3],semester:r[4],subject:r[5],room:r[6],period:r[7],status:r[8],note:r[9],updated:r[12],version:r[14],requested:r[15],editable:canEdit_(u,r)}));return {name:u.name,role:u.role,rows}}
+function getHistory(t,id){const u=session_(t,false),r=table_('MONITORAMENTO',C.R).rows.find(x=>x[0]===id);if(!r||!canRead_(u,r))throw Error('Acesso negado.');return table_('HISTORICO',C.H).rows.filter(x=>x[1]===id&&x[8]==='APLICADO').map(x=>({date:x[2],before:x[4],after:x[5],note:x[6]}))}
+function updateRecords(t,items,status,note){if(!Array.isArray(items)||items.length<1||items.length>100||!C.S.includes(status)||typeof note!=='string'||note.length>1500)throw Error('Dados inválidos.');if(['AJUSTE','NAO_APLICAVEL'].includes(status)&&!note.trim())throw Error('Informe orientação/justificativa.');return lock_(()=>{const u=session_(t,false),tab=table_('MONITORAMENTO',C.R),h=sheet_('HISTORICO',C.H),map=new Map(tab.rows.map((r,i)=>[r[0],{r,row:i+2}])),seen=new Set();const selected=items.map(x=>{const q=map.get(x.id);if(!q||seen.has(x.id)||!canEdit_(u,q.r)||q.r[14]!==x.version)throw Error('Registro sem permissão ou alterado. Atualize a tela.');if(q.r[8]==='REGULAR'&&status!=='REGULAR'&&!note.trim())throw Error('Justifique a reabertura.');seen.add(x.id);return q});const now=new Date().toISOString();for(const {r,row} of selected){const v=Utilities.getUuid();append_(h,[[Utilities.getUuid(),r[0],now,u.id,r[8],status,note,v,'PREPARADO']]);const hr=h.getLastRow();tab.s.getRange(row,9,1,8).setValues([[status,textCell_(note),textCell_(r[10]),textCell_(r[11]),now,u.id,v,'']]);SpreadsheetApp.flush();h.getRange(hr,9).setValue('APLICADO')}return {ok:true,count:selected.length}})}
+function requestReview(t,id,version){return lock_(()=>{const u=session_(t,false),tab=table_('MONITORAMENTO',C.R),i=tab.rows.findIndex(r=>r[0]===id),r=tab.rows[i];if(!r||r[1]!==u.id||r[14]!==version||!['PENDENTE','AJUSTE'].includes(r[8])||r[15])throw Error('Solicitação inválida. Atualize a tela.');const now=new Date().toISOString(),v=Utilities.getUuid(),h=sheet_('HISTORICO',C.H);append_(h,[[Utilities.getUuid(),id,now,u.id,r[8],r[8],'Solicitação de conferência',v,'PREPARADO']]);const hr=h.getLastRow();tab.s.getRange(i+2,15,1,2).setValues([[v,now]]);SpreadsheetApp.flush();h.getRange(hr,9).setValue('APLICADO');return true})}
+function doGet(){const h=HtmlService.createTemplateFromFile('Index');let name='Instituição de ensino',logo='';try{const v=table_('CONFIG',['chave','valor']).rows;name=v.find(r=>r[0]==='instituicao')?.[1]||name;logo=v.filter(r=>/^logo_\d+$/.test(r[0])).sort((a,b)=>Number(a[0].slice(5))-Number(b[0].slice(5))).map(r=>r[1]).join('');if(!/^[A-Za-z0-9+/=]+$/.test(logo))logo=''}catch(e){}h.institution=name;h.logo=logo;return h.evaluate().setTitle('MARDSIGE').addMetaTag('viewport','width=device-width, initial-scale=1')}

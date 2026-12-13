@@ -1,91 +1,26 @@
-// Rotinas administrativas acessíveis apenas pelo menu da planilha privada.
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('MARDSIGE')
-    .addItem('Configurar base','configurarBase_')
-    .addItem('Cadastrar servidor','cadastrarServidor_')
-    .addItem('Redefinir senha / desbloquear','redefinirSenha_')
-    .addItem('Ativar / inativar servidor','alterarAtivo_').addToUi();
-}
-function configurarBase_() {
-  secret_();
-  const ss=SpreadsheetApp.getActiveSpreadsheet();
-  if(!ss) throw new Error('Use um projeto vinculado à planilha.');
-  const old=props_().getProperty('MARD_SHEET_ID');
-  if(old&&old!==ss.getId()) throw new Error('O projeto já está vinculado a outra base.');
-  [[CFG.users,CFG.userHeaders],[CFG.records,CFG.recordHeaders]].forEach(([name,headers])=>{
-    let sh=ss.getSheetByName(name);
-    if(!sh) sh=ss.insertSheet(name);
-    if(sh.getLastRow()===0) {
-      sh.getRange(1,1,sh.getMaxRows(),headers.length).setNumberFormat('@');
-      sh.getRange(1,1,1,headers.length).setValues([headers]).setFontWeight('bold');
-      sh.setFrozenRows(1);
-    } else if(sh.getLastColumn()!==headers.length||sh.getRange(1,1,1,headers.length).getDisplayValues()[0].some((v,i)=>v!==headers[i])) {
-      throw new Error('Aba existente incompatível: '+name);
-    }
-  });
-  props_().setProperty('MARD_SHEET_ID',ss.getId());
-  SpreadsheetApp.getUi().alert('Base configurada. Nenhum registro existente foi sobrescrito.');
-}
-function ask_(title,prompt) {
-  const ui=SpreadsheetApp.getUi(), r=ui.prompt(title,prompt,ui.ButtonSet.OK_CANCEL);
-  return r.getSelectedButton()===ui.Button.OK?r.getResponseText().trim():null;
-}
-function safeName_(s) { return typeof s==='string'&&s.length>0&&s.length<=160&&!/^[=+@-]/.test(s); }
-function credentials_(matricula) {
-  if(matricula&&!/^\d{3,30}$/.test(matricula)) throw new Error('Matrícula deve conter de 3 a 30 dígitos.');
-  const password=matricula||random_('temporary').slice(0,22);
-  const activation=matricula?random_('activation').slice(0,22):'';
-  return {password,activation,hash:hashPassword_(password),activationHash:activation?activationHash_(activation):'',
-    version:Utilities.getUuid(),expires:String(Date.now()+7*24*60*60*1000)};
-}
-function showCredentials_(login,id,c) {
-  SpreadsheetApp.getUi().alert('Entregue os dados apenas ao titular, por canal privado.',
-    'ID interno: '+id+'\nLogin: '+login+'\nSenha provisória: '+c.password+
-    (c.activation?'\nCódigo de ativação: '+c.activation:'')+'\nValidade: 7 dias. Alteração obrigatória.',
-    SpreadsheetApp.getUi().ButtonSet.OK);
-}
-function cadastrarServidor_() {
-  const name=ask_('Cadastro','Nome completo'); if(name===null)return;
-  if(!safeName_(name))throw new Error('Nome inválido.');
-  const chosen=ask_('Cadastro','Login (vazio para gerar '+normalizeLogin_(name)+')');if(chosen===null)return;
-  const login=normalizeLogin_(chosen||name);
-  if(!login||login.length>120)throw new Error('Login inválido.');
-  const role=ask_('Cadastro','Perfil: DOCENTE ou SUPERVISAO');if(role===null)return;
-  const profile=role.toUpperCase();
-  if(!['DOCENTE','SUPERVISAO'].includes(profile))throw new Error('Perfil inválido.');
-  const matricula=profile==='DOCENTE'?ask_('Cadastro','Matrícula opcional. Deixe vazio para gerar senha aleatória.'): '';
-  if(matricula===null)return;
-  const out=locked_(()=>{
-    const t=users_();
-    if(t.users.some(u=>u.login===login))throw new Error('Login já existe. Escolha outro.');
-    const id=Utilities.getUuid(),c=credentials_(matricula);
-    t.sh.appendRow([id,name,login,profile,'SIM',c.hash,c.activationHash,'SIM',c.version,'0','0',c.expires]);
-    return {id,c};
-  });
-  showCredentials_(login,out.id,out.c);
-}
-function redefinirSenha_() {
-  const input=ask_('Redefinição','Login do servidor');if(input===null)return;
-  const login=normalizeLogin_(input);
-  const out=locked_(()=>{
-    const t=users_(),u=t.users.find(x=>x.login===login);
-    if(!u)throw new Error('Servidor não localizado.');
-    const c=credentials_('');
-    t.sh.getRange(u.row,6,1,7).setValues([[c.hash,c.activationHash,'SIM',c.version,'0','0',c.expires]]);
-    return {id:u.id,c};
-  });
-  showCredentials_(login,out.id,out.c);
-}
-function alterarAtivo_() {
-  const input=ask_('Acesso','Login do servidor');if(input===null)return;
-  const action=ask_('Acesso','Digite SIM para ativar ou NAO para inativar');if(action===null)return;
-  const active=action.toUpperCase();
-  if(!['SIM','NAO'].includes(active))throw new Error('Opção inválida.');
-  locked_(()=>{
-    const t=users_(),u=t.users.find(x=>x.login===normalizeLogin_(input));
-    if(!u)throw new Error('Servidor não localizado.');
-    t.sh.getRange(u.row,5).setValue(active);
-    t.sh.getRange(u.row,9).setValue(Utilities.getUuid());
-  });
-  SpreadsheetApp.getUi().alert('Acesso atualizado. Sessões anteriores foram invalidadas.');
+function onOpen(){SpreadsheetApp.getUi().createMenu('MARDSIGE').addItem('1. Importar carga privada','importarCarga_').addItem('2. Publicar registros aprovados','publicarAprovados_').addItem('3. Redefinir senha / desbloquear','redefinir_').addItem('4. Ativar ou inativar conta','alterarAtivo_').addItem('5. Cadastrar servidor','cadastrar_').addToUi()}
+function prompt_(title,msg){const ui=SpreadsheetApp.getUi(),x=ui.prompt(title,msg,ui.ButtonSet.OK_CANCEL);return x.getSelectedButton()===ui.Button.OK?x.getResponseText().trim():null}
+function make_(ss,n,headers){let s=ss.getSheetByName(n);if(!s)s=ss.insertSheet(n);if(s.getLastRow()===0){s.getRange(1,1,1,headers.length).setValues([headers]).setFontWeight('bold').setBackground('#203656').setFontColor('#ffffff');s.setFrozenRows(1)}else if(s.getLastColumn()!==headers.length||s.getRange(1,1,1,headers.length).getDisplayValues()[0].some((v,i)=>v!==headers[i]))throw Error('Aba incompatível: '+n);return s}
+function importarCarga_(){const ui=SpreadsheetApp.getUi(),input=prompt_('Carga institucional','ID do arquivo JSON privado enviado ao Google Drive (não use a planilha de credenciais).');if(!input)return;const id=input.match(/[-\w]{20,}/)?.[0];if(!id)throw Error('ID inválido.');const d=JSON.parse(DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'));validarCargaInicial_(d);const ss=SpreadsheetApp.getActiveSpreadsheet();lock_(()=>{const p=prop_(),old=p.getProperty('MARD_SHEET_ID');if(old&&old!==ss.getId())throw Error('Projeto vinculado a outra base.');const specs=[['USUARIOS_MARD',C.U],['MONITORAMENTO',C.R],['IMPORTACAO_REVISAO',C.V],['HISTORICO',C.H],['CONFIG',['chave','valor']],['PDF_EXTRAIDO',['pagina','semestre','celulas_json']]];const tabs=specs.map(([n,h])=>make_(ss,n,h));if(tabs.some(s=>s.getLastRow()>1))throw Error('Base já possui dados. Não reimporte. Use uma cópia de teste se necessário.');p.setProperties({MARD_SHEET_ID:ss.getId(),MARD_SECRET:d.secret});const expires=String(Date.now()+7*86400000);d.users.forEach(r=>r[11]=expires);append_(tabs[0],d.users);append_(tabs[2],d.review);append_(tabs[5],d.raw);const cfg=[['instituicao',d.institution]];for(let i=0;i<d.logo.length;i+=20000)cfg.push(['logo_'+(i/20000),d.logo.slice(i,i+20000)]);append_(tabs[4],cfg);tabs[2].getRange(2,15,d.review.length,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['REVISAO','APROVAR','DESCARTAR','PUBLICADO'],true).setAllowInvalid(false).build());tabs[2].getRange(2,10,d.review.length,1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(C.S,true).setAllowInvalid(false).build());tabs[2].setColumnWidth(14,300)});ui.alert('Carga importada. Confira IMPORTACAO_REVISAO antes de publicar. Credenciais válidas por 7 dias.')}
+function publicarAprovados_(){const ui=SpreadsheetApp.getUi();if(ui.alert('Publicar somente linhas marcadas APROVAR?',ui.ButtonSet.YES_NO)!==ui.Button.YES)return;const result=lock_(()=>{const v=table_('IMPORTACAO_REVISAO',C.V),r=table_('MONITORAMENTO',C.R),users=new Map(users_().users.map(u=>[u.id,u])),existing=new Set(r.rows.map(x=>x[0]));const key=x=>[x[1],x[3],x[5].trim().toUpperCase(),x[6].trim(),x[7],x[7]==='ANUAL'?'':x[4]].join('|');const keys=new Set(r.rows.map(key));const out=[],marks=[],errors=[];v.rows.forEach((x,i)=>{if(x[14]!=='APROVAR')return;if(existing.has(x[0])){marks.push(i+2);return}const u=users.get(x[2]),s=users.get(x[3]);if(!u||!s||!['SUPERVISAO','ADMIN'].includes(s.role)||!x[1].split('|').includes(x[2])||!x[6]||!x[7]||!C.S.includes(x[9])){errors.push(i+2);return}const row=[x[0],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[11],x[10],x[12],'','',Utilities.getUuid(),''];if(keys.has(key(row))){errors.push(i+2);return}keys.add(key(row));existing.add(x[0]);out.push(row);marks.push(i+2)});append_(r.s,out);SpreadsheetApp.flush();if(marks.length)v.s.getRangeList(marks.map(i=>'O'+i)).setValue('PUBLICADO');return {n:out.length,errors}});ui.alert('Publicados: '+result.n+'\nLinhas não publicadas por conflito ou campos inválidos: '+(result.errors.join(', ')||'nenhuma'))}
+function redefinir_(){const x=prompt_('Redefinição','Login do servidor');if(!x)return;const p=lock_(()=>{const t=users_(),u=t.users.find(z=>z.login===norm_(x));if(!u)throw Error('Usuário não encontrado.');const pwd=random_('reset').slice(0,24);t.s.getRange(u.row,6,1,7).setValues([[hash_(pwd),'','SIM',Utilities.getUuid(),'0','0',String(Date.now()+7*86400000)]]);return pwd});SpreadsheetApp.getUi().alert('Senha provisória (entregar apenas ao titular): '+p)}
+function alterarAtivo_(){const x=prompt_('Acesso','Login do servidor');if(!x)return;const a=prompt_('Acesso','SIM para ativar; NAO para inativar');if(!['SIM','NAO'].includes(a))return;lock_(()=>{const t=users_(),u=t.users.find(z=>z.login===norm_(x));if(!u)throw Error('Usuário não encontrado.');t.s.getRange(u.row,5).setValue(a);t.s.getRange(u.row,9).setValue(Utilities.getUuid())})}
+function cadastrar_(){const name=prompt_('Cadastro','Nome completo');if(!name)return;const login=norm_(prompt_('Cadastro','Login (use nome completo)')||name),role=prompt_('Cadastro','DOCENTE, SUPERVISAO ou ADMIN');if(!login||!['DOCENTE','SUPERVISAO','ADMIN'].includes(role))return;const pwd=lock_(()=>{const t=users_();if(t.users.some(u=>u.login===login))throw Error('Login já existe.');const p=random_('temporary').slice(0,24);append_(t.s,[[Utilities.getUuid(),name,login,role,'SIM',hash_(p),'','SIM',Utilities.getUuid(),'0','0',String(Date.now()+7*86400000)]]);return p});SpreadsheetApp.getUi().alert('Login: '+login+'\nSenha provisória: '+pwd)}
+
+// Validate the entire initial load before properties or spreadsheet writes.
+function validarCargaInicial_(d) {
+  const invalid = () => { throw Error("Carga inválida."); };
+  if (!d || typeof d !== "object" || typeof d.secret !== "string" || !/^[a-f0-9]{64}$/.test(d.secret) ||
+      typeof d.institution !== "string" || d.institution.length > 49000 ||
+      typeof d.logo !== "string" || !/^[A-Za-z0-9+/=]*$/.test(d.logo)) invalid();
+  for (const [rows, width] of [[d.users,C.U.length],[d.review,C.V.length],[d.raw,3]]) {
+    if (!Array.isArray(rows) || !rows.length || rows.some(r => !Array.isArray(r) ||
+        r.length !== width || r.some(v => typeof v !== "string" || v.length > 49000))) invalid();
+  }
+  const ids = new Set(), logins = new Set();
+  for (const r of d.users) {
+    if (!r[0] || !r[2] || !r[8] || ids.has(r[0]) || logins.has(r[2]) ||
+        !["DOCENTE","SUPERVISAO","ADMIN"].includes(r[3])) invalid();
+    ids.add(r[0]); logins.add(r[2]);
+  }
 }

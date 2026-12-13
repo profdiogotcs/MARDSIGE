@@ -1,38 +1,48 @@
-# Monitoramento de planejamentos — proposta para validação
+# Monitoramento de planejamentos — contrato operacional 0.2.2
 
-O aplicativo complementa o sistema oficial de gestão escolar. Docentes corrigem seus registros no sistema oficial e consultam pendências no portal; supervisores conferem e atualizam o acompanhamento. O protótipo atual ainda é consultivo.
+MARDSIGE é auxiliar de conferência e orientação. O sistema oficial permanece como fonte dos registros docentes. A baseline preserva o modelo recuperado; não implementa módulos novos, novas cargas ou requisitos 0.3.0.
 
-## Modelo lógico proposto
+## Esquema literal
 
-| Aba | Campos principais |
-|---|---|
-| USUARIOS_MARD | Identidade, login, perfil, ativo, metadados de autenticação |
-| COMPONENTES | id, nome, ativo |
-| TURMAS | id, ano_letivo, codigo textual, ativo |
-| ATRIBUICOES | id, id_docente, id_componente, id_supervisor, ano_letivo, semestre, vigencia |
-| ATRIBUICOES_TURMAS | id_atribuicao, id_turma |
-| PERIODOS | id, ano_letivo, tipo, mes, vencimento |
-| MONITORAMENTO | id, id_atribuicao, id_periodo, situacao, motivo, orientacao, origem, verificado_em, atualizado_por, versao |
-| HISTORICO | id_evento, id_monitoramento, data_hora, ator, anterior, novo, justificativa, versao |
-| CONFIG | chave, valor não secreto |
-| IMPORTACAO_REVISAO | lote, referencia, valor_original, candidato, motivo_revisao, decisao |
+| Aba | Cabeçalhos, na ordem do servidor |
+| --- | --- |
+| USUARIOS_MARD | id, nome, login, perfil, ativo, senha_hash, ativacao_hash, trocar_senha, versao, falhas, bloqueado_ate, provisoria_ate |
+| MONITORAMENTO | id, docente_id, supervisor_id, ano, semestre, componente, turmas, periodo, situacao, orientacao, original, origem, atualizado_em, atualizado_por, versao, solicitado_em |
+| IMPORTACAO_REVISAO | id, candidatos, docente_id, supervisor_id, ano, semestre, componente, turmas, periodo, situacao, original, observacao, origem, revisar, decisao, nomes_candidatos, supervisor_nome |
+| HISTORICO | id_evento, registro_id, data_hora, ator_id, anterior, novo, orientacao, versao, estado |
+| CONFIG | chave, valor |
+| PDF_EXTRAIDO | pagina, semestre, celulas_json |
 
-IDs independentes de nomes e matrículas. Grupos de turmas preservados quando a obrigação é coletiva. Plano anual não é duplicado por semestre quando a obrigação é a mesma. Atribuições históricas preservadas quando muda a modulação. Administrador distinto do supervisor.
+CONFIG contém instituicao e partes logo_0, logo_1 etc. A imagem configurada é base64; não pertence ao código público. Segredos ficam nas propriedades privadas. O desenvolvimento da baseline não cria nem modifica a planilha existente.
 
-## Situações
+Situações: REGULAR, PENDENTE, AJUSTE, NAO_VERIFICADO, NAO_APLICAVEL e A_VENCER. São rótulos armazenados; não há cálculo novo de exigibilidade. Decisões de importação: REVISAO, APROVAR, DESCARTAR e PUBLICADO. PUBLICADO não é situação de planejamento.
 
-REGULAR: conferido sem pendência. PENDENTE: explicitamente em aberto. AJUSTE: lançamento requer correção (duplicidade, arquivo inacessível, organização, conteúdo, outro). NAO_VERIFICADO: ausência de evidência ou ambiguidade. NAO_APLICAVEL: exclusão justificada. A_VENCER: condição calculada a partir de prazo para obrigação não verificada. Opcional, sujeito a validação: AGUARDANDO_CONFERENCIA após comunicação do docente, sem equivaler à regularização.
+IDs são independentes de nomes/matrículas. Não deduplique vínculos reais indiscriminadamente. A chave de publicação anual ignora repetição de semestre; demais períodos consideram o semestre. Importação inicial exige base vazia; publicação evita repetir IDs e chaves lógicas.
 
-Preservar a situação original e observações. Não transformar lacunas automaticamente em pendências. Prazos futuros não entram no denominador exigível.
+## API e autorização
 
-## Fluxo
+| Operação | Contrato |
+| --- | --- |
+| login(username, password, activation) | Conta, bloqueios, ativação quando exigida e senha; retorna token/metadados mínimos |
+| changePassword(token, newPassword) | Troca obrigatória de senha provisória válida; revoga sessão |
+| logout(token) | Remove sessão do cache |
+| dashboard(token) | Somente registros autorizados e suas permissões de edição |
+| getHistory(token, id) | Somente eventos APLICADO de registro autorizado |
+| updateRecords(token, items, status, note) | Até 100 itens com id/version; edição autorizada e versão atual de cada item |
+| requestReview(token, id, version) | Próprio docente, PENDENTE/AJUSTE, sem pedido aberto e versão atual |
 
-Docente: painel com pendências e ajustes prioritários, orientações, filtros, data da conferência e matriz anual/mensal. Sem edição do status oficial. Supervisor: apenas atribuições autorizadas; filtros, matriz editável e lista de pendências, atualização individual ou em lote com confirmação após conferir o sistema oficial. Reabertura justificada. Servidor valida sessão, papel, vínculo e versão; LockService serializa operações; registrar ator e histórico e prever recuperação de falhas parciais do Sheets. Administrador gerencia vínculos, contas, períodos e auditoria.
+SUPERVISAO edita somente seu supervisor_id; consulta também seus próprios registros de docência. ADMIN tem acesso global. DOCENTE não altera situações. Funções com sufixo sublinhado são internas/administrativas.
 
-## Migração
+Reabertura de REGULAR exige justificativa. AJUSTE/NAO_APLICAVEL também exigem nota. Atualizações alteram versão, ator/data, limpam solicitação e gravam histórico. Pedido de conferência altera versão/solicitado_em, mantém situação e registra evento.
 
-Extrair dados pela posição visual das células, não só pela sequência textual. Conferir cabeçalhos e meses, grupos de turmas, mudanças semestrais, códigos atípicos ou repetidos, observações coletivas e lacunas. Importar primeiro para área privada de revisão; validar com responsáveis antes da publicação. Usar lote e chave de origem para evitar duplicações e não sobrescrever conferências posteriores. Matrículas exigem fonte autorizada separada.
+## Concorrência e histórico
 
-## Identidade e segurança
+O servidor adquire lock e valida o lote antes das alterações. Versão divergente, ID repetido, item inexistente ou não autorizado rejeita o lote. Cada item gera PREPARADO, atualização, flush e confirmação APLICADO. A leitura comum não apresenta eventos PREPARADO como concluídos.
 
-Nome da instituição, logotipo, cor primária e cor de destaque são configurações da implantação, com fallback neutro. Usar CSS custom properties, contraste acessível e estados com texto, sem depender apenas de cor. Logotipo privado servido de forma controlada sem compartilhar o Drive. Não incluir nomes reais, matrículas, segredos, hashes, imagens institucionais, IDs de arquivos, URLs privadas ou registros no repositório público. Somente exemplos sintéticos. Planilha restrita a administradores confiáveis; docentes acessam apenas o portal. Testar isolamento horizontal e vertical, sessões, concorrência e recuperação de falhas antes da implantação real.
+Não existe transação entre abas. Após erro de gravação/flush, um evento pode permanecer PREPARADO e o registro pode ter sido alterado. Não repetir o pedido cegamente: um administrador deve conferir evento, versão e conteúdo, preservar evidência e reconciliar o resultado em procedimento próprio. Essa limitação preservada exige homologação isolada.
+
+## Segurança
+
+Testes usam contas sintéticas teacher-a/supervisor-a, turma T-A e ano fictício 2099. A interface usa textContent para valores da planilha; gravações protegem prefixos de fórmula. O servidor revalida autorização independentemente da interface.
+
+Planilha e projeto restritos a administradores confiáveis. Não publicar dados pessoais, fontes, imagens, IDs ou credenciais. Preservar o segredo existente. Migração histórica não participa da inicialização ou do build normal.

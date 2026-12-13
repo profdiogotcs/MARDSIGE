@@ -1,0 +1,8 @@
+# Default deny. Paths are relative to the local clasp rootDir (dist).
+**/**
+!appsscript.json
+!Code.gs
+!Admin.gs
+!Bcrypt.gs
+!Index.html
+# Migracao.gs is a historical editor-only tool; never upload automatically.

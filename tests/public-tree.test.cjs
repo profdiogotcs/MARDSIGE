@@ -1,0 +1,3 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
+test('ferramenta histórica não integra a árvore pública nem as fontes do aplicativo',()=>{const root=path.resolve(__dirname,'..');assert.equal(fs.existsSync(path.join(root,'src','Migracao.gs')),false);const files=cp.execFileSync('git',['-c','safe.directory='+root,'-C',root,'ls-files','--cached','--others','--exclude-standard','-z'],{encoding:'utf8'}).split('\0').filter(Boolean);assert.deepEqual(files.filter(f=>/migracao\.gs$/i.test(f)),[]);});
